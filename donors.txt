@@ -1,4 +1,4 @@
-# supporters of Clancy, by amount; updated 2026-12-29T03:43Z
+# supporters of Clancy, by amount; updated 2026-12-29T04:01Z
 27329	Gilberto Tomás	
 14700	mjkenjoyer	tá salvando nós com pc de pobre <3
 10500	joaop	acompanhando desde a 1.7.8 e mais de 100 horas só no seu po…
@@ -15,9 +15,11 @@
 5000	Marcos Nogueira	
 3150	cAlvo_Dumbledore	Menos 1 PS5 pra Sony. Obrigado dog, você é o melhor!
 3150	comunami	patrocinar um lanche em gratidão pelo trampo
+3150	CoNtatinho	Muito Obrigado
 3150	Depreesso	Tenho uma 4060TI 8GB, I5 de 12 e 32GB DDR4, em Vice City ai…
 3150	Diego Lima	Obrigado por esse Laucher Lindão
 3150	Norlando_Jr	Compra marmita meu lindo
+3150	NozemBR	
 2625	3060TI e 5700X 2k60f	Obrigado por trazer felicidade aos brasileiros PCistas.
 2625	zamuel	Parabéns pelo seu trabalho! Pra AMD, com certeza, é o melho…
 2520	Rvan	Obrigado pelo port <3
@@ -27,6 +29,7 @@
 2100	Andrey rx 7600	Mano não é muito mas vc ta me fazendo muito feliz, obrigado…
 2100	Brendo Arcanjo	Fala Irmão! Seu port é o único que roda bem no meu PC!! Par…
 2100	DaSilva031	achei seu port o melhor de todos para minha config [ RX7600…
+2100	Elemmak	continua essa fita ai q ta massa
 2100	Excalibur	parabéns pelo excelente trabalho, tu é foda!
 2100	Gabriel Campos	🇧🇷🇧🇷🇧🇷🇧🇷🇧🇷🇧🇷🇧🇷🇧🇷
 2100	hittero	TU É UM DEUS
@@ -71,6 +74,7 @@
 1050	sabrino	tmj
 1050	Stoccker	Parabéns pelo trampo!! Melhor app até agora de tudo que tes…
 1050	tomhit	Para pagar um mcafezinho
+1050	vitin	Valeu demais!
 1050	xerefobico	Salve Kaique, queria agradecer por tornar cada vez mais o p…
 1050	XxLuNaTtIcOxX	ta pago o cafe
 1000	FRAJOLAINFERNAL	Melhor port de todos parabens
@@ -81,6 +85,7 @@
 1000	Urroplei	
 840	vaktvre	feliz natal
 788	brunesk	
+788	Yago Figueira	Parabéns pelo trabalho foda e por toda a dedicação/empenho…
 760	Lelex	Tu é o GOAT!
 729	Seba Afonso	O goat dos goats
 699	Rockstar Games	Aura farming in Brazil
@@ -105,9 +110,12 @@
 500	sacra	Valeu cara, salvou o ano novo e o natal de geral ❤️
 500	Wallysson Santos	
 420	Biel	o melhor na minha rx 6800xt
+420	Lucas	Te agradeço pelo projeto. Me fez feliz. No momento posso do…
+420	Xandim	
 315	alanpontocom	Jogando mt esse final de semana graças a sua build! só poss…
 315	Josué dos Santos Fer	Vc é o cara
 315	marfão	salve mano obrigado pelo port e valeu por estar no proporci…
+315	Vasconha37	Irmão, você é um heroi para todos os paladinos das placas A…
 308	aleksparrow	Mano, vc é foda demais! TMJ
 300	nih0	grande presença
 210	cani	obrigado as RX6600 agradecem
@@ -118,4 +126,5 @@
 105	bababka	valeu irmao, ta salvando geral
 105	Carraro Pizzas	Muito obrigado por esse port, é o melhor!
 105	quasedomal	Meu mano, só tenho a agradecer. Não é muito mas é de coração
+105	What	Eu te amo casa cmg?
 74	Iury Lima	
