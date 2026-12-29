@@ -1,4 +1,4 @@
-# supporters of Clancy, by amount; updated 2026-12-29T04:01Z
+# supporters of Clancy, by amount; updated 2026-12-29T04:25Z
 27329	Gilberto Tomás	
 14700	mjkenjoyer	tá salvando nós com pc de pobre <3
 10500	joaop	acompanhando desde a 1.7.8 e mais de 100 horas só no seu po…
@@ -28,6 +28,7 @@
 2125	santxvll	n é muito, mas é oq eu posso
 2100	Andrey rx 7600	Mano não é muito mas vc ta me fazendo muito feliz, obrigado…
 2100	Brendo Arcanjo	Fala Irmão! Seu port é o único que roda bem no meu PC!! Par…
+2100	Broly sheipado	O valor que prometi lhe dar. Um abraço meu amigo Você conti…
 2100	DaSilva031	achei seu port o melhor de todos para minha config [ RX7600…
 2100	Elemmak	continua essa fita ai q ta massa
 2100	Excalibur	parabéns pelo excelente trabalho, tu é foda!
@@ -61,6 +62,7 @@
 1050	cfleirbag	Valeu, mano! Projeto excelente!
 1050	Chrystofer S Cardos	Tu ou vocês são do caralho bro
 1050	Deono	Orgulho do brasil
+1050	Drox	salve Man seu trabalho é incrível não é muito mas espero qu…
 1050	eduardo	top dms
 1050	erlesson	fortalecida
 1050	Ferpada	Obrigado por trazer alegria para os pobres
@@ -68,7 +70,9 @@
 1050	ifeiky	Ajudando ai kaique
 1050	jucasbr	vlw mano
 1050	JuniorG3	pra ajudar na coka e nei é refrigerante
+1050	Kouts	Te amo lindao, n encerra o projeto não
 1050	No Money for Take2	Valeu meu amigo
+1050	pomb u	Valeu por ter feito um dos ports mais bem feitos e otimizad…
 1050	rlz	brasil no topo
 1050	RodriguesVx_	Valeu por tudo, maninngo
 1050	sabrino	tmj
@@ -95,6 +99,7 @@
 525	Dudu	
 525	Guibzz1	Parabens pelo trampo irmão, ajudou muito !!
 525	heavyrock	tmj
+525	igorrconrad	
 525	Kondoriano	Que deus te elimine, tá rodando liso aqui obrigado mano
 525	Luke	adapta pra rdna1 meu irmão! tmj!
 525	LUSCABIELZIN	Melhor por que ja testei no meu pc, ajudou dms mn, parabens…
@@ -108,6 +113,7 @@
 525	save	
 500	Kael Nascimento	
 500	sacra	Valeu cara, salvou o ano novo e o natal de geral ❤️
+500	thales	aqui em palhoça - sc todo mundo te ama nao acabe com o unic…
 500	Wallysson Santos	
 420	Biel	o melhor na minha rx 6800xt
 420	Lucas	Te agradeço pelo projeto. Me fez feliz. No momento posso do…
