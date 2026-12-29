@@ -1,9 +1,10 @@
-# supporters of Clancy, by amount; updated 2026-12-29T20:56Z
+# supporters of Clancy, by amount; updated 2026-12-29T22:02Z
 157500	aisllan	pra empatar seu prejuízo chefe
 27329	Gilberto Tomás	
 14700	mjkenjoyer	tá salvando nós com pc de pobre <3
 10500	Felipe	seu trabalho é incrível e o suporte tbm, continue por favor
 10500	joaop	acompanhando desde a 1.7.8 e mais de 100 horas só no seu po…
+10500	leo	o único com opções de fov completas. vlw
 10500	Luiz Davy	Não descontinue o clancy, já fiz 50% da história usando seu…
 10000	Lucas Rezende	
 10000	Matheus Braz	
@@ -35,6 +36,7 @@
 3000	tsukahara	Cafézin vip pro papai do Clancy
 2625	3060TI e 5700X 2k60f	Obrigado por trazer felicidade aos brasileiros PCistas.
 2625	brunera	Projeto foda man, espero que consiga continuar!
+2625	SDragunov	Receba imediatamente
 2625	zamuel	Parabéns pelo seu trabalho! Pra AMD, com certeza, é o melho…
 2520	Rvan	Obrigado pelo port <3
 2500	Caio Lima	
@@ -64,6 +66,7 @@
 2100	TioAllahu	
 2100	Voz Alvinegra	
 2100	ZORINTKS	obrigado, graças ao seu port, eu com um pc modesto to jogan…
+2000	Duartera	Uma força pra essa ótima build maninho, fazendo um ótimo tr…
 2000	Iago Zavaglio	Surreal o que você entregou! Liso e com gráficos surreais (…
 2000	INSTADANIELMETROON	RX7600 R55600 GT 32 DE RAM 23 QUADRO FSR QUALIDADE 1920X108…
 2000	Josadack	
