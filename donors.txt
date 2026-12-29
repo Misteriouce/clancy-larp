@@ -1,4 +1,4 @@
-# supporters of Clancy, by amount; updated 2026-12-29T04:25Z
+# supporters of Clancy, by amount; updated 2026-12-29T04:44Z
 27329	Gilberto Tomás	
 14700	mjkenjoyer	tá salvando nós com pc de pobre <3
 10500	joaop	acompanhando desde a 1.7.8 e mais de 100 horas só no seu po…
@@ -123,6 +123,7 @@
 315	marfão	salve mano obrigado pelo port e valeu por estar no proporci…
 315	Vasconha37	Irmão, você é um heroi para todos os paladinos das placas A…
 308	aleksparrow	Mano, vc é foda demais! TMJ
+300	bx	bom trabalho
 300	nih0	grande presença
 210	cani	obrigado as RX6600 agradecem
 210	Dione	Sou muito fã de gta quero agradecer pelo port foi o melhor…
