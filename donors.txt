@@ -1,4 +1,4 @@
-# supporters of Clancy, by amount; updated 2026-12-29T14:29Z
+# supporters of Clancy, by amount; updated 2026-12-29T15:01Z
 157500	aisllan	pra empatar seu prejuízo chefe
 27329	Gilberto Tomás	
 14700	mjkenjoyer	tá salvando nós com pc de pobre <3
@@ -37,6 +37,7 @@
 2625	zamuel	Parabéns pelo seu trabalho! Pra AMD, com certeza, é o melho…
 2520	Rvan	Obrigado pelo port <3
 2500	Caio Lima	
+2447	Frangao David	Por favor, não pare de proporcionar e desenvolver essa expe…
 2268	f_levantese	o cara é zika, melhor port pra vram
 2125	santxvll	n é muito, mas é oq eu posso
 2100	Andrey rx 7600	Mano não é muito mas vc ta me fazendo muito feliz, obrigado…
@@ -115,6 +116,7 @@
 1050	TrasH	Para não mano
 1050	vctrmota	Para todos poderem ter essa experiência, Valeu!
 1050	vitin	Valeu demais!
+1050	weslegal13	Tmj pai
 1050	xerefobico	Salve Kaique, queria agradecer por tornar cada vez mais o p…
 1050	XxLuNaTtIcOxX	ta pago o cafe
 1000	FRAJOLAINFERNAL	Melhor port de todos parabens
