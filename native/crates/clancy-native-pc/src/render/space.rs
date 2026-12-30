@@ -138,12 +138,18 @@ fn excess_heaps(empty: usize) -> usize {
     empty.saturating_sub(SPARE)
 }
 
+/// How many tiles a dealt heap holds.
+const TILES_PER_HEAP: usize = (HEAP / GRANULE) as usize;
+const _: () = assert!(TILES_PER_HEAP == 64);
+
 /// A heap by its number.
 struct Tiles {
     /// (Gone when nothing was in it for a while.)
     heap: Option<Heap>,
     /// How many of its tiles are dealt out.
     used: u32,
+    /// Bit `t` (`0..64`) is 1 while tile `t` is free in this dealt heap (0 for whole / gone heaps).
+    free_mask: u64,
     /// Entries for this heap still in the empty queue, including stale ones.
     queued: usize,
     /// For each tile the places in the windows it was mapped to; some show another one by now. None for a heap that is somebody's as a whole:
@@ -153,10 +159,10 @@ struct Tiles {
 
 impl Tiles {
     fn whole(heap: Heap) -> Tiles {
-        Tiles { heap: Some(heap), used: 0, queued: 0, shows: Vec::new() }
+        Tiles { heap: Some(heap), used: 0, free_mask: 0, queued: 0, shows: Vec::new() }
     }
     fn dealt(heap: Heap) -> Tiles {
-        Tiles { heap: Some(heap), used: 0, queued: 0, shows: vec![Vec::new(); (HEAP / GRANULE) as usize] }
+        Tiles { heap: Some(heap), used: 0, free_mask: u64::MAX, queued: 0, shows: vec![Vec::new(); TILES_PER_HEAP] }
     }
     fn emptied(&mut self, now: u64, n: u32) -> (u64, u32, Instant) {
         self.queued += 1;
@@ -217,8 +223,13 @@ struct Backing {
     gone: VecDeque<(u64, Heap)>,
     /// What each place in the windows shows that was ever mapped: heap and tile.
     shown: HashMap<Place, (u32, u32)>,
-    /// Tiles with nothing in them: heap and number.
-    free: BTreeSet<(u32, u32)>,
+    /// Dealt heaps with at least one free tile, bucketed by `used` count (`0..64`).
+    /// Allocation packs the fullest non-empty bucket (`63..=1`, lowest heap index on tie) before touching empty heaps (`0`).
+    by_used: [BTreeSet<u32>; TILES_PER_HEAP],
+    /// Bit `u` (`0..64`) is 1 iff `by_used[u]` is non-empty.
+    non_empty_buckets: u64,
+    /// Total free tiles across all live dealt heaps.
+    free_tiles: usize,
     /// Where each granule's memory lies.
     places: HashMap<u64, (u32, u32)>,
     /// How many hold each granule that somebody holds.
@@ -648,6 +659,56 @@ impl Backing {
         self.dynamic_retiring.push_back((frame, idx));
     }
 
+    /// Takes a free tile from the fullest partially-occupied dealt heap (`used` 63..=1, lowest heap index on tie),
+    /// falling back to an empty dealt heap (`used == 0`) only when no partial heap has room.
+    fn take_tile(&mut self) -> Option<(u32, u32)> {
+        let partial = self.non_empty_buckets & !1u64;
+        let bucket = if partial != 0 {
+            63 - partial.leading_zeros() as usize
+        } else if self.non_empty_buckets & 1 != 0 {
+            0
+        } else {
+            return None;
+        };
+        let n = self.by_used[bucket].pop_first()?;
+        if self.by_used[bucket].is_empty() {
+            self.non_empty_buckets &= !(1u64 << bucket);
+        }
+        let tiles = &mut self.heaps[n as usize];
+        debug_assert_eq!(tiles.used as usize, bucket);
+        let t = tiles.free_mask.trailing_zeros();
+        debug_assert!(t < TILES_PER_HEAP as u32);
+        tiles.free_mask &= !(1u64 << t);
+        tiles.used += 1;
+        self.free_tiles -= 1;
+        if (tiles.used as usize) < TILES_PER_HEAP {
+            let next = tiles.used as usize;
+            self.by_used[next].insert(n);
+            self.non_empty_buckets |= 1u64 << next;
+        }
+        Some((n, t))
+    }
+
+    /// Returns a tile to its dealt heap and moves the heap down one occupancy bucket. Returns the heap's new `used` count.
+    fn return_tile(&mut self, (n, t): (u32, u32)) -> u32 {
+        let tiles = &mut self.heaps[n as usize];
+        let old_used = tiles.used as usize;
+        if old_used < TILES_PER_HEAP {
+            self.by_used[old_used].remove(&n);
+            if self.by_used[old_used].is_empty() {
+                self.non_empty_buckets &= !(1u64 << old_used);
+            }
+        }
+        debug_assert_eq!(tiles.free_mask & (1u64 << t), 0);
+        tiles.free_mask |= 1u64 << t;
+        tiles.used -= 1;
+        self.free_tiles += 1;
+        let new_used = tiles.used as usize;
+        self.by_used[new_used].insert(n);
+        self.non_empty_buckets |= 1u64 << new_used;
+        tiles.used
+    }
+
     /// The next granule nobody has held for [`FRAMES`] frames, since it was left for the last time.
     fn over(&mut self, now: u64) -> Option<u64> {
         while let Some(&(since, g)) = self.leaving.front()
@@ -741,7 +802,9 @@ impl Space {
                 empty: VecDeque::new(),
                 gone: VecDeque::new(),
                 shown: HashMap::new(),
-                free: BTreeSet::new(),
+                by_used: std::array::from_fn(|_| BTreeSet::new()),
+                non_empty_buckets: 0,
+                free_tiles: 0,
                 places: HashMap::new(),
                 held: HashMap::new(),
                 meant: HashMap::new(),
@@ -1753,16 +1816,13 @@ impl Space {
                 if b.copied.remove(&g) {
                     self.any_copied.store(!b.copied.is_empty(), Release);
                 }
-                let heap = &mut b.heaps[tile.0 as usize];
-                heap.used -= 1;
-                if heap.used == 0 {
-                    let entry = heap.emptied(now, tile.0);
+                if b.return_tile(tile) == 0 {
+                    let entry = b.heaps[tile.0 as usize].emptied(now, tile.0);
                     b.empty.push_back(entry);
                 }
                 // Its old place in the window still shows the tile until the address is used again: nothing reads there.
                 self.set_granule(g, 0);
                 self.set_also_before(g, false);
-                b.free.insert(tile);
                 if let Some(second) = &mut b.second {
                     if let Some(p) = self.part(g / PER) {
                         p.second[(g % PER) as usize].store(0, Release);
@@ -1776,7 +1836,7 @@ impl Space {
         let retired_shown = self.drain_retired_dynamic(&mut b, now);
         self.heaps_go(&mut b, now);
         if self.worker.load(Acquire) {
-            let to_do = b.free.len() < LOW || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
+            let to_do = b.free_tiles < LOW || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
             drop(b);
             drop(retired_shown);
             if to_do {
@@ -1808,7 +1868,7 @@ impl Space {
         let (gone, more) = {
             let mut b = self.lock();
             loop {
-                let (gone, more) = (self.past(&mut b, 1), b.free.len() < LOW);
+                let (gone, more) = (self.past(&mut b, 1), b.free_tiles < LOW);
                 if more || !gone.is_empty() {
                     break (gone, more);
                 }
@@ -1853,7 +1913,9 @@ impl Space {
             Some(t) => *t = Tiles::dealt(heap),
             None => b.heaps.push(Tiles::dealt(heap)),
         }
-        b.free.extend((0..(HEAP / GRANULE) as u32).map(|t| (n, t)));
+        b.by_used[0].insert(n);
+        b.non_empty_buckets |= 1;
+        b.free_tiles += TILES_PER_HEAP;
     }
 
     /// Heaps nothing was in for [`KEPT`] frames, or for too long by the clock ([`card::is_done_with`]), go back to the card, but for [`SPARE`].
@@ -1890,10 +1952,18 @@ impl Space {
     /// Takes a heap with nothing in it out of the books. Every place that still shows some of it shows nothing from now on: it reads as noughts.
     fn nothing_leads_to(&self, b: &mut Backing, n: u32) -> Option<Heap> {
         let tiles = &mut b.heaps[n as usize];
+        debug_assert_eq!(tiles.used, 0);
+        debug_assert_eq!(tiles.free_mask, u64::MAX);
         let heap = tiles.heap.take()?;
+        tiles.free_mask = 0;
+        if b.by_used[0].remove(&n) {
+            if b.by_used[0].is_empty() {
+                b.non_empty_buckets &= !1;
+            }
+            b.free_tiles -= TILES_PER_HEAP;
+        }
         let mut places: Vec<Place> = Vec::new();
         for (t, shows) in std::mem::take(&mut tiles.shows).into_iter().enumerate() {
-            b.free.remove(&(n, t as u32));
             places.extend(shows.into_iter().filter(|p| b.shown.get(p) == Some(&(n, t as u32)) && b.shown.remove(p).is_some()));
         }
         b.vacant.insert(n);
@@ -1927,15 +1997,14 @@ impl Space {
             if self.granule(g) == 0 {
                 // (A mapping that failed half way left a place without a window: it is used now.)
                 if !b.places.contains_key(&g) {
-                    if b.free.is_empty() {
+                    if b.free_tiles == 0 {
                         let hurry = std::time::Instant::now();
                         Self::deal(b, self.heap_to_deal()?);
                         self.counts.at_once.fetch_add(1, Relaxed);
                         slow::spent(On::Heaps, hurry.elapsed());
                     }
-                    // (The first ones first: the heaps behind them run empty.)
-                    let tile = b.free.pop_first().ok_or("no tile")?;
-                    b.heaps[tile.0 as usize].used += 1;
+                    // (Fullest partially-occupied heaps first so empty heaps stay clean for reclamation.)
+                    let tile = b.take_tile().ok_or("no tile")?;
                     b.places.insert(g, tile);
                 }
                 runs.add(g / PER, 0, (g % PER) as u32, b.places[&g]);
@@ -1956,7 +2025,7 @@ impl Space {
             }
         }
         self.map(b, runs.0)?;
-        if b.free.len() < LOW && self.worker.load(Acquire) {
+        if b.free_tiles < LOW && self.worker.load(Acquire) {
             self.called.notify_one();
         }
         self.counts.backed.fetch_add(fresh.len() as u64 * GRANULE, Relaxed);
@@ -3898,5 +3967,68 @@ mod tests {
             unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) }.is_ok()
         });
         assert!(freed.is_some(), "test allocation not released");
+    }
+
+    #[test]
+    fn allocations_pack_partial_heaps_before_reusing_empty_lower_index() {
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).expect("the space");
+        let base = 4u64 << 30;
+        // Fill 3 heaps: heap 0 (64 tiles), heap 1 (64 tiles), heap 2 (64 tiles).
+        let (a0, a1, a2) = (base, base + HEAP, base + 2 * HEAP);
+        space.hold(a0, HEAP).expect("heap 0");
+        space.hold(a1, HEAP).expect("heap 1");
+        space.hold(a2, HEAP).expect("heap 2");
+
+        // Leave heap 0 completely empty, heap 1 at 20/64 used, heap 2 at 44/64 used.
+        space.let_go(a0, HEAP);
+        space.let_go(a1 + 20 * GRANULE, 44 * GRANULE);
+        space.let_go(a2 + 44 * GRANULE, 20 * GRANULE);
+        for _ in 0..FRAMES {
+            space.frame();
+        }
+        {
+            let mut b = space.lock();
+            assert_eq!((b.heaps[0].used, b.heaps[1].used, b.heaps[2].used), (0, 20, 44));
+            // Add SPARE reserve empty heaps so heap 0 is excess and gets reclaimed into `vacant`.
+            for _ in 0..SPARE {
+                Space::deal(&mut b, space.heap(HEAP).expect("spare heap"));
+                let n = (b.heaps.len() - 1) as u32;
+                let entry = b.heaps[n as usize].emptied(0, n);
+                b.empty.push_back(entry);
+            }
+            let now = space.frames();
+            space.heaps_go(&mut b, now + KEPT);
+            assert!(b.vacant.contains(&0), "heap 0 should be reclaimed into vacant");
+            // Dealing a new empty heap recycles lower index 0 (`0 < 1 < 2`).
+            Space::deal(&mut b, space.heap(HEAP).expect("recycled heap 0"));
+            assert_eq!(b.heaps[0].used, 0);
+            assert!(b.heaps[0].heap.is_some());
+            assert!(!b.vacant.contains(&0));
+        }
+
+        // First 20 new granules must pack the fullest partial heap (heap 2: 44 -> 64) without touching empty heap 0.
+        let pack_a = base + 10 * HEAP;
+        space.hold(pack_a, 20 * GRANULE).expect("pack into fullest partial heap");
+        {
+            let b = space.lock();
+            assert_eq!((b.heaps[0].used, b.heaps[1].used, b.heaps[2].used), (0, 20, 64));
+        }
+
+        // Next 44 new granules must pack the remaining partial heap (heap 1: 20 -> 64), still leaving empty heap 0 clean.
+        let pack_b = base + 12 * HEAP;
+        space.hold(pack_b, 44 * GRANULE).expect("pack into second partial heap");
+        {
+            let mut b = space.lock();
+            assert_eq!((b.heaps[0].used, b.heaps[1].used, b.heaps[2].used), (0, 64, 64));
+            // Heap 0 remained empty and can now be reclaimed by `heaps_go` ahead of the newer SPARE reserve heaps.
+            let now = space.frames();
+            let entry = b.heaps[0].emptied(now, 0);
+            b.empty.push_front(entry);
+            space.heaps_go(&mut b, now + KEPT);
+            assert!(b.vacant.contains(&0), "undirtied empty heap 0 must be reclaimed by heaps_go");
+            assert!(b.heaps[0].heap.is_none());
+            assert_eq!(b.free_tiles, SPARE * TILES_PER_HEAP);
+        }
     }
 }
