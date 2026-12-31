@@ -63,8 +63,6 @@ const LENT: i64 = 32 << 20;
 /// What counts least on the card ([`super::stale`]) goes before anything of the picture does, so it is as good as free: that much less than [`CLOSE`] has to be.
 /// So much stays free all the same, for what comes between two looks.
 const CLOSEST: u64 = 64 << 20;
-/// Maximum headroom reserved under `room` while Windows already holds demoted memory outside the card ([`super::strayed`]).
-const STRAYED_RESERVE: u64 = 384 << 20;
 static BEHIND: AtomicU64 = AtomicU64::new(0);
 /// Unasked, textures come back as soon as there is room for them and so much more. (A card of 8 GB never has the gigabyte free that those wait for who
 /// asked to have them there. A player's had 276 MiB of them beside it with 500 free, for the rest of the session, 672 later, and drew 11 to 20 fps. They come one heap of 16 MiB after the other, with a look at the room before each: what
@@ -149,8 +147,11 @@ pub(super) fn left_for_files(memory: [u64; 2]) -> i64 {
 
 fn left_by_with([used, room]: [u64; 2], behind: u64, strayed: u64, asked: bool, over: bool) -> i64 {
     if over && !asked {
-        let base = CLOSE.saturating_sub(behind).max(CLOSEST);
-        let reserve = if strayed >= super::strayed::WORTH_A_WORD { base.max(strayed.min(STRAYED_RESERVE)) } else { base };
+        let reserve = if strayed >= super::strayed::WORTH_A_WORD {
+            ((room / 10).max(FREE).saturating_add(strayed)).min(room / 4)
+        } else {
+            CLOSE.saturating_sub(behind).max(CLOSEST)
+        };
         room.saturating_sub(reserve) as i64 - used as i64
     } else {
         left([used, room])
@@ -240,18 +241,28 @@ mod tests {
     #[test]
     fn strayed_memory_widens_unasked_over_reserve_up_to_cap() {
         const MIB: u64 = 1 << 20;
-        let memory = [14042 * MIB, 14347 * MIB];
+        let room_16g = 14_283 * MIB;
+        let memory = [13_627 * MIB, room_16g];
         // Zero or sub-threshold strayed bytes behave identically to upstream `left_by`.
         assert_eq!(left_by_with(memory, 0, 0, false, true), left_by(memory, 0, false, true));
         assert_eq!(left_by_with(memory, 0, super::super::strayed::WORTH_A_WORD - 1, false, true), left_by(memory, 0, false, true));
-        assert_eq!(left_by_with(memory, 0, 0, false, true) / MIB as i64, 241);
-        // Above WORTH_A_WORD, reserve scales with `strayed` up to STRAYED_RESERVE (384 MiB).
-        assert_eq!(left_by_with(memory, 0, 200 * MIB, false, true) / MIB as i64, 105);
-        assert_eq!(left_by_with(memory, 0, 486 * MIB, false, true) / MIB as i64, -79);
-        assert_eq!(left_by_with(memory, 0, 712 * MIB, false, true) / MIB as i64, -79);
-        assert_eq!(left_by_with(memory, 278 * MIB, 486 * MIB, false, true) / MIB as i64, -79);
+        assert_eq!(left_by_with(memory, 278 * MIB, super::super::strayed::WORTH_A_WORD - 1, false, true), left_by(memory, 278 * MIB, false, true));
+        // 16 GB card (room = 14 283 MiB): reserve scales as (room / 10).max(FREE) + strayed, capped at room / 4.
+        assert_eq!(left_by_with([13_627 * MIB, room_16g], 0, 128 * MIB, false, true) / MIB as i64, -900);
+        assert_eq!(left_by_with([13_473 * MIB, room_16g], 0, 550 * MIB, false, true) / MIB as i64, -1_168);
+        assert_eq!(left_by_with([12_869 * MIB, room_16g], 0, 520 * MIB, false, true) / MIB as i64, -534);
+        assert_eq!(left_by_with([13_473 * MIB, room_16g], 278 * MIB, 550 * MIB, false, true) / MIB as i64, -1_168);
+        assert_eq!(left_by_with([room_16g, room_16g], 0, 4_096 * MIB, false, true), -((room_16g / 4) as i64));
+        assert_eq!(left_by_with([room_16g, room_16g], 0, u64::MAX, false, true) / MIB as i64, -3_570);
+        // 8 GB card (room = 7 219 MiB): reserve = 721.9 + 256 = 977.9 MiB (~978 MiB), capped at room / 4 (1 804 MiB).
+        let room_8g = 7_219 * MIB;
+        let expected_8g_reserve = (room_8g / 10).max(FREE) + 256 * MIB;
+        assert_eq!(left_by_with([room_8g, room_8g], 0, 256 * MIB, false, true), -(expected_8g_reserve as i64));
+        assert_eq!(left_by_with([room_8g, room_8g], 0, 256 * MIB, false, true) / MIB as i64, -977);
+        assert_eq!(left_by_with([room_8g, room_8g], 0, 4_096 * MIB, false, true), -((room_8g / 4) as i64));
+        assert_eq!(left_by_with([room_8g, room_8g], 0, 4_096 * MIB, false, true) / MIB as i64, -1_804);
         // Asked or not-over paths remain unchanged regardless of strayed bytes.
-        assert_eq!(left_by_with(memory, 0, 486 * MIB, true, true), left(memory));
-        assert_eq!(left_by_with(memory, 0, 486 * MIB, false, false), left(memory));
+        assert_eq!(left_by_with(memory, 0, 550 * MIB, true, true), left(memory));
+        assert_eq!(left_by_with(memory, 0, 550 * MIB, false, false), left(memory));
     }
 }
