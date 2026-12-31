@@ -20,6 +20,13 @@ const SLOWER: f64 = 1.8;
 /// One that takes less is never slow, and one that takes so long is, if nothing is known of those before (milliseconds).
 const QUICK: f64 = 25.0;
 const SLOW: f64 = 80.0;
+/// Free VRAM required before creating new queues so the driver's new scratch memory (~130+ MiB) can land on the card
+/// while the old queues wait for `Do::LetGo`.
+const SCRATCH_ROOM: u64 = 192 << 20;
+/// Extra free VRAM over the headroom at the last failed attempt that warrants waking early for a recovery try.
+const RECOVER_GAIN: u64 = 256 << 20;
+/// Maximum number of extra headroom-triggered recovery tries before staying quiet until `outside` clears.
+const MAX_RECOVER_TRIES: usize = 3;
 
 /// What is to be done at the beginning of the next frame that is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,7 +73,10 @@ pub(super) struct Watch {
     /// What a frame takes when it is not slow.
     usual: Option<f64>,
     tries: usize,
+    recover_tries: usize,
     rest: u32,
+    /// Free VRAM headroom (`room - used`) observed at the last `Do::Renew` attempt.
+    last_headroom: u64,
     /// Looks since a try, while the queues of before are still there.
     kept: bool,
     /// It was said that there is no room.
@@ -113,15 +123,16 @@ impl Watch {
             self.usual = Some(self.usual.map_or(takes, |u| u * 0.8 + takes * 0.2));
         }
         if outside < WORTH_A_WORD {
-            (self.ready, self.tries, self.rest) = (0, 0, 0);
+            (self.ready, self.tries, self.recover_tries, self.rest, self.last_headroom) = (0, 0, 0, 0, 0);
             return idle;
         }
-        if !slow || self.tries >= RESTS.len() {
+        let headroom = room.saturating_sub(used);
+        if !slow {
             self.ready = 0;
             return idle;
         }
-        // (While a process has more than Windows gives it, all it makes is put outside at once. What lies outside counts as had.)
-        if used > room {
+        // (While a process lacks room for a new queue's scratch memory (~130+ MiB), new scratch lands outside at once. What lies outside counts as had.)
+        if used.saturating_add(SCRATCH_ROOM) > room {
             if !std::mem::replace(&mut self.full, true) {
                 tracing::info!(
                     "PC renderer: {} MiB lie outside the card and a frame takes {takes:.0} ms; new queues would find no room there ({} of {} MiB are had)",
@@ -134,14 +145,26 @@ impl Watch {
             return idle;
         }
         self.full = false;
+        // If headroom jumped significantly after earlier retries failed, wake early (bounded) so newly freed VRAM can be used.
+        let woke_on_gain = self.tries > 0 && headroom >= self.last_headroom.saturating_add(RECOVER_GAIN) && self.recover_tries < MAX_RECOVER_TRIES;
+        if self.tries >= RESTS.len() && !woke_on_gain {
+            self.ready = 0;
+            return idle;
+        }
         // (Just after something went there is no room yet, though the number says so: new scratch memory was put outside then.)
         self.ready += 1;
-        if self.ready < LOOKS || self.rest > 0 {
+        if self.ready < LOOKS || (self.rest > 0 && !woke_on_gain) {
             return idle;
         }
         self.ready = 0;
-        self.rest = RESTS[self.tries];
-        self.tries += 1;
+        if woke_on_gain {
+            self.recover_tries += 1;
+            self.rest = RESTS[self.tries.min(RESTS.len() - 1)];
+        } else {
+            self.rest = RESTS[self.tries];
+            self.tries += 1;
+        }
+        self.last_headroom = headroom;
         self.kept = true;
         Do::Renew
     }
@@ -186,5 +209,32 @@ mod tests {
         w.then(0, ROOM, 25.0);
         let at: Vec<usize> = (0..400).filter(|_| w.then(300 * MIB, ROOM, 90.0) == Do::Renew).collect();
         assert_eq!(at, [1, 4, 9, 19, 39, 79]);
+    }
+
+    #[test]
+    fn tight_headroom_below_scratch_size_does_not_burn_retries_and_later_room_wakes_recovery() {
+        let mut w = Watch::default();
+        w.then(0, ROOM, 25.0);
+        // 109 MiB free (< 192 MiB SCRATCH_ROOM): must wait rather than burning retries into system RAM.
+        let tight = [6921 * MIB, 7030 * MIB];
+        for _ in 0..20 {
+            assert_eq!(w.then(350 * MIB, tight, 80.0), Do::Nothing);
+        }
+        // Once >= 192 MiB is free, renew fires after LOOKS without having burned tries.
+        let enough = [6838 * MIB, 7030 * MIB];
+        assert_eq!(w.then(350 * MIB, enough, 80.0), Do::Nothing);
+        assert_eq!(w.then(350 * MIB, enough, 80.0), Do::Renew);
+        // Exhaust regular retries at `enough` headroom.
+        for _ in 0..250 {
+            let _ = w.then(350 * MIB, enough, 80.0);
+        }
+        assert_eq!(w.then(350 * MIB, enough, 80.0), Do::Nothing);
+        // When >= 256 MiB more headroom frees up later, Watch wakes for a bounded recovery try.
+        let roomy = [6000 * MIB, 7030 * MIB];
+        assert_eq!(w.then(350 * MIB, roomy, 80.0), Do::Nothing);
+        assert_eq!(w.then(350 * MIB, roomy, 80.0), Do::Renew);
+        // Bounded: repeated ticks at the same `roomy` headroom do not renew forever.
+        let extra = (0..100).filter(|_| w.then(350 * MIB, roomy, 80.0) == Do::Renew).count();
+        assert_eq!(extra, 0);
     }
 }
