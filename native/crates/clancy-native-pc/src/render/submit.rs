@@ -47,6 +47,11 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether queue `which` should be renewed: graphics only when requested, compute only if it has executed lists.
+fn should_renew_queue(which: usize, graphics: bool, calls: u64) -> bool {
+    if which == 0 { graphics } else { calls > 0 }
+}
+
 /// One thing the engine's list has its queue do.
 pub(crate) enum Order {
     /// Run a list of ours.
@@ -255,7 +260,11 @@ impl Submission {
     /// New queues of the card's take the place of those there are ([`super::renew`]). What they get runs behind all the old ones were given: order stays as
     /// it was. `graphics`: that one too. (By the thread that shows the frames, before it gives the card anything for one.)
     pub(crate) fn renew(&self, graphics: bool) -> Result<(), String> {
-        for card in self.cards.iter().skip(usize::from(!graphics)) {
+        self.let_go();
+        for (which, card) in self.cards.iter().enumerate() {
+            if !should_renew_queue(which, graphics, self.counts.calls[which].load(Relaxed)) {
+                continue;
+            }
             let kind = if card.kind == 0 { D3D12_COMMAND_LIST_TYPE_DIRECT } else { D3D12_COMMAND_LIST_TYPE_COMPUTE };
             // SAFETY: plain creations.
             let (new, turn) = unsafe {
@@ -264,7 +273,6 @@ impl Submission {
                 (new, self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE).map_err(err("a fence between two queues"))?)
             };
             let mut g = lock(&card.going);
-            let which = self.cards.iter().position(|c| std::ptr::eq(c, card)).unwrap_or(0);
             self.flush(which, &mut g);
             let Some(old) = &g.queue else { continue };
             // SAFETY: live queues and a fence of ours. (The old one stays until it is through: `before`.)

@@ -18,15 +18,17 @@ const RESTS: [u32; 6] = [3, 5, 10, 20, 40, 100];
 /// A frame is slow when it takes so many times as long as frames did before.
 const SLOWER: f64 = 1.8;
 /// One that takes less is never slow, and one that takes so long is, if nothing is known of those before (milliseconds).
-const QUICK: f64 = 25.0;
+const QUICK: f64 = 40.0;
 const SLOW: f64 = 80.0;
-/// Free VRAM required before creating new queues so the driver's new scratch memory (~130+ MiB) can land on the card
+/// Free VRAM required before creating new queues so the driver's new scratch memory (~130-380 MiB on wide GPUs) can land on the card
 /// while the old queues wait for `Do::LetGo`.
-const SCRATCH_ROOM: u64 = 192 << 20;
+const SCRATCH_ROOM: u64 = 384 << 20;
 /// Extra free VRAM over the headroom at the last failed attempt that warrants waking early for a recovery try.
 const RECOVER_GAIN: u64 = 256 << 20;
 /// Maximum number of extra headroom-triggered recovery tries before staying quiet until `outside` clears.
 const MAX_RECOVER_TRIES: usize = 3;
+/// Consecutive fluid looks (3 s each = 30 s) that reset retry exhaustion even when Windows keeps a non-zero floor outside VRAM.
+const HEALTHY_RESET: u32 = 10;
 
 /// What is to be done at the beginning of the next frame that is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,6 +79,10 @@ pub(super) struct Watch {
     rest: u32,
     /// Free VRAM headroom (`room - used`) observed at the last `Do::Renew` attempt.
     last_headroom: u64,
+    /// Consecutive fluid (`!slow`, `takes > 0.0`) looks while `outside >= WORTH_A_WORD`.
+    healthy: u32,
+    /// Lowest `outside` observed during the current fluid period.
+    min_outside: u64,
     /// Looks since a try, while the queues of before are still there.
     kept: bool,
     /// It was said that there is no room.
@@ -123,15 +129,30 @@ impl Watch {
             self.usual = Some(self.usual.map_or(takes, |u| u * 0.8 + takes * 0.2));
         }
         if outside < WORTH_A_WORD {
-            (self.ready, self.tries, self.recover_tries, self.rest, self.last_headroom) = (0, 0, 0, 0, 0);
+            (self.ready, self.tries, self.recover_tries, self.rest, self.last_headroom, self.healthy, self.min_outside) = (0, 0, 0, 0, 0, 0, 0);
             return idle;
         }
         let headroom = room.saturating_sub(used);
         if !slow {
             self.ready = 0;
+            if takes > 0.0 {
+                self.min_outside = if self.healthy == 0 { outside } else { self.min_outside.min(outside) };
+                self.healthy = self.healthy.saturating_add(1);
+                if self.healthy >= HEALTHY_RESET {
+                    (self.tries, self.recover_tries, self.rest, self.last_headroom) = (0, 0, 0, 0);
+                    self.min_outside = outside;
+                }
+            }
             return idle;
         }
-        // (While a process lacks room for a new queue's scratch memory (~130+ MiB), new scratch lands outside at once. What lies outside counts as had.)
+        if self.healthy > 0 {
+            if outside >= self.min_outside.saturating_add(WORTH_A_WORD) {
+                (self.tries, self.recover_tries, self.rest, self.last_headroom) = (0, 0, 0, 0);
+                self.min_outside = outside;
+            }
+            self.healthy = 0;
+        }
+        // (While a process lacks room for a new queue's scratch memory (~130-380 MiB), new scratch lands outside at once. What lies outside counts as had.)
         if used.saturating_add(SCRATCH_ROOM) > room {
             if !std::mem::replace(&mut self.full, true) {
                 tracing::info!(
@@ -215,13 +236,13 @@ mod tests {
     fn tight_headroom_below_scratch_size_does_not_burn_retries_and_later_room_wakes_recovery() {
         let mut w = Watch::default();
         w.then(0, ROOM, 25.0);
-        // 109 MiB free (< 192 MiB SCRATCH_ROOM): must wait rather than burning retries into system RAM.
-        let tight = [6921 * MIB, 7030 * MIB];
+        // 300 MiB free (< 384 MiB SCRATCH_ROOM): must wait rather than burning retries into system RAM.
+        let tight = [6730 * MIB, 7030 * MIB];
         for _ in 0..20 {
             assert_eq!(w.then(350 * MIB, tight, 80.0), Do::Nothing);
         }
-        // Once >= 192 MiB is free, renew fires after LOOKS without having burned tries.
-        let enough = [6838 * MIB, 7030 * MIB];
+        // Once >= 384 MiB is free, renew fires after LOOKS without having burned tries.
+        let enough = [6646 * MIB, 7030 * MIB];
         assert_eq!(w.then(350 * MIB, enough, 80.0), Do::Nothing);
         assert_eq!(w.then(350 * MIB, enough, 80.0), Do::Renew);
         // Exhaust regular retries at `enough` headroom.
@@ -236,5 +257,63 @@ mod tests {
         // Bounded: repeated ticks at the same `roomy` headroom do not renew forever.
         let extra = (0..100).filter(|_| w.then(350 * MIB, roomy, 80.0) == Do::Renew).count();
         assert_eq!(extra, 0);
+    }
+
+    #[test]
+    fn pause_menu_high_fps_return_to_normal_gameplay_does_not_false_positive() {
+        let mut w = Watch::default();
+        // 3 min in a 120 FPS pause menu (8.3 ms) drags `usual` down to ~8.3 ms.
+        for _ in 0..60 {
+            assert_eq!(w.then(128 * MIB, ROOM, 8.3), Do::Nothing);
+        }
+        // Returning to normal 33 FPS gameplay (30 ms < 40 ms QUICK) must not trigger renew.
+        for _ in 0..10 {
+            assert_eq!(w.then(250 * MIB, ROOM, 30.0), Do::Nothing);
+        }
+        // A genuine scratch stall (95 ms) still renews after LOOKS.
+        assert_eq!(w.then(250 * MIB, ROOM, 95.0), Do::Nothing);
+        assert_eq!(w.then(250 * MIB, ROOM, 95.0), Do::Renew);
+    }
+
+    #[test]
+    fn fluid_period_and_new_demotion_spike_reset_exhausted_retries_above_floor() {
+        let mut w = Watch::default();
+        w.then(0, ROOM, 25.0);
+        // Exhaust regular retries at constant headroom.
+        for _ in 0..250 {
+            let _ = w.then(300 * MIB, ROOM, 95.0);
+        }
+        assert_eq!(w.then(300 * MIB, ROOM, 95.0), Do::Nothing);
+
+        // 30 s (HEALTHY_RESET looks) of fluid frames while Windows keeps a 128 MiB floor (>= WORTH_A_WORD).
+        // Zero-frame ticks (`takes == 0.0`) must not count toward HEALTHY_RESET.
+        assert_eq!(w.then(128 * MIB, ROOM, 0.0), Do::Nothing);
+        for _ in 0..HEALTHY_RESET {
+            assert_eq!(w.then(128 * MIB, ROOM, 25.0), Do::Nothing);
+        }
+        // Even at the same headroom, renew is alive again on the next stall.
+        assert_eq!(w.then(294 * MIB, ROOM, 102.0), Do::Nothing);
+        assert_eq!(w.then(294 * MIB, ROOM, 102.0), Do::Renew);
+        assert_eq!(w.then(128 * MIB, ROOM, 25.0), Do::LetGo);
+
+        // Exhaust regular retries again.
+        for _ in 0..250 {
+            let _ = w.then(300 * MIB, ROOM, 95.0);
+        }
+        assert_eq!(w.then(300 * MIB, ROOM, 95.0), Do::Nothing);
+
+        // A short fluid return (< HEALTHY_RESET) followed by a small bump (< WORTH_A_WORD) does not reset retries.
+        for _ in 0..3 {
+            assert_eq!(w.then(128 * MIB, ROOM, 25.0), Do::Nothing);
+        }
+        assert_eq!(w.then(160 * MIB, ROOM, 102.0), Do::Nothing);
+        assert_eq!(w.then(160 * MIB, ROOM, 102.0), Do::Nothing);
+
+        // A short fluid return at the 128 MiB floor followed by a fresh >= WORTH_A_WORD spike (128 -> 294 MiB) resets retries.
+        for _ in 0..2 {
+            assert_eq!(w.then(128 * MIB, ROOM, 25.0), Do::Nothing);
+        }
+        assert_eq!(w.then(294 * MIB, ROOM, 102.0), Do::Nothing);
+        assert_eq!(w.then(294 * MIB, ROOM, 102.0), Do::Renew);
     }
 }

@@ -549,3 +549,59 @@ fn a_thread_follows_the_queues() {
     println!("{:.0} us for a batch there and back", began.elapsed().as_micros() as f64 / 200.0);
     b.quiet();
 }
+
+#[test]
+fn should_renew_queue_skips_unused_compute_queues() {
+    assert!(should_renew_queue(0, true, 0));
+    assert!(should_renew_queue(0, true, 12));
+    assert!(!should_renew_queue(0, false, 0));
+    assert!(!should_renew_queue(0, false, 12));
+    for which in 1..QUEUES {
+        assert!(!should_renew_queue(which, true, 0));
+        assert!(!should_renew_queue(which, false, 0));
+        assert!(should_renew_queue(which, true, 1));
+        assert!(should_renew_queue(which, false, 7));
+    }
+}
+
+#[test]
+fn renew_skips_unused_compute_queues_and_purges_completed_before() {
+    let Some(b) = Bench::new() else { return };
+    let done: Arc<Word> = Arc::default();
+    b.put(&[9, 0, 0]);
+    b.s.go(0, vec![b.copy(false, 0, 1)]);
+    b.s.signal(0, &done, 1);
+    b.until("graphics batch", || done.now() == 1);
+
+    let initial: [ID3D12CommandQueue; QUEUES] = std::array::from_fn(|which| b.s.queue(which));
+    b.s.renew(true).unwrap();
+    assert!(b.s.queue(0) != initial[0], "graphics queue should be renewed");
+    for which in 1..QUEUES {
+        assert!(b.s.queue(which) == initial[which], "unused compute queue {which} must not be renewed");
+    }
+    assert_eq!(lock(&b.s.before).len(), 1);
+
+    // Wait for the old graphics queue's turn fence without calling `let_go()` manually; the next `renew` must purge it first.
+    b.until("first renewed queue finished", || lock(&b.s.before).iter().all(|(_, turn)| unsafe { turn.GetCompletedValue() } >= 1));
+    let second = b.s.queue(0);
+    b.s.renew(true).unwrap();
+    assert!(b.s.queue(0) != second);
+    assert_eq!(lock(&b.s.before).len(), 1, "completed queue from earlier renew must be purged before allocating new ones");
+
+    // Once compute queue 2 runs a batch, `renew(false)` renews only queue 2.
+    b.s.go(2, vec![b.copy(true, 1, 2)]);
+    b.s.signal(2, &done, 2);
+    b.until("compute batch", || done.now() == 2);
+    let before_compute_renew: [ID3D12CommandQueue; QUEUES] = std::array::from_fn(|which| b.s.queue(which));
+    b.s.renew(false).unwrap();
+    assert!(b.s.queue(0) == before_compute_renew[0]);
+    assert!(b.s.queue(2) != before_compute_renew[2], "active compute queue must be renewed");
+    for which in [1, 3, 4] {
+        assert!(b.s.queue(which) == before_compute_renew[which], "unused compute queue {which} must stay untouched");
+    }
+    assert_eq!(b.has(3), [9, 9, 9]);
+    b.until("all renewed queues finished", || lock(&b.s.before).iter().all(|(_, turn)| unsafe { turn.GetCompletedValue() } >= 1));
+    b.s.let_go();
+    assert!(lock(&b.s.before).is_empty());
+    b.quiet();
+}
