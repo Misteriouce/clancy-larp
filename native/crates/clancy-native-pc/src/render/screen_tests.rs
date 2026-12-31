@@ -48,6 +48,15 @@ fn streamlines_pictures_wait_for_the_refresh_if_the_player_wants_no_tears() {
     assert_eq!((interval(false, false, 0, true), interval(false, true, 2, false)), (0, 2));
 }
 
+#[test]
+fn xess_proxy_skips_degenerate_shrink_on_let_go_and_sheet_fences_reset() {
+    assert!(should_shrink_on_let_go(false));
+    assert!(!should_shrink_on_let_go(true), "XeSS FG proxy swap chain must not ResizeBuffers(8, 8) during teardown");
+    let mut empty: Vec<Sheet> = Vec::new();
+    reset_sheet_fences(&mut empty);
+    assert!(empty.is_empty());
+}
+
 /// A texture of the engine's object `object` with these texels of four bytes.
 fn texture(gpu: &Gpu, all: &Textures, object: usize, [width, height]: [u32; 2], format: u32, texel: impl Fn(u32, u32) -> u32) -> Arc<Tex> {
     let tex = all.of(object, &[3, 0, 0, 0, width, 0, height, 1 | 1 << 16, format, 1, 0, 0, 5, 0]).unwrap();

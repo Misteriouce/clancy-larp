@@ -474,12 +474,20 @@ impl State {
     /// The window's buffers go: a window has one set at a time, and other ones are to come. (The card is through with every present.)
     fn let_go(&mut self) {
         let Some(mut chain) = self.chain.take() else { return };
+        let has_intel = chain.intel.is_some();
+        if let Some(intel) = &chain.intel {
+            // Stop XeSS frame generation and detach XeLL before dropping its proxy swap chain.
+            intel.off();
+            reflex::by_intel(None);
+        }
         chain.targets.clear();
         // (Programs that draw into the window's buffers, as overlays do, hold them until these change their size, and hold them for good if they
-        // never do.)
-        // SAFETY: nobody of ours has a buffer any more.
-        if let Err(e) = unsafe { chain.swap.ResizeBuffers(chain.buffers, 8, 8, chain.format, flags(chain.tears)) } {
-            tracing::info!("PC renderer: the window's old buffers go as they are: {e}");
+        // never do. Skip the 8x8 shrink on an Intel XeSS proxy swap chain, whose wrapper rejects degenerate sizes during teardown.)
+        if should_shrink_on_let_go(has_intel) {
+            // SAFETY: nobody of ours has a buffer any more.
+            if let Err(e) = unsafe { chain.swap.ResizeBuffers(chain.buffers, 8, 8, chain.format, flags(chain.tears)) } {
+                tracing::info!("PC renderer: the window's old buffers go as they are: {e}");
+            }
         }
     }
 
@@ -509,6 +517,8 @@ impl State {
             self.catch_up()?;
             self.settle()?;
             self.let_go();
+            // (Numbers of the old queue's.)
+            reset_sheet_fences(&mut self.sheets);
             self.generated.anew();
         }
         let done = lists.renew(graphics);
@@ -530,7 +540,7 @@ impl State {
         self.settle()?;
         self.let_go();
         // (Numbers of the other queue's.)
-        self.sheets.iter_mut().for_each(|s| s.until = 0);
+        reset_sheet_fences(&mut self.sheets);
         self.generated.anew();
         if wanted != self.front.is_some() {
             self.front = if wanted { Some(Front::new(&self.device)?) } else { None };
@@ -1544,6 +1554,16 @@ fn light(c: [f64; 3], white: f64) -> [f64; 3] {
     // BT.2020 to BT.709.
     const NARROW: [[f64; 3]; 3] = [[1.6604910, -0.5876411, -0.0728499], [-0.1245505, 1.1328999, -0.0083494], [-0.0181508, -0.1005789, 1.1187297]];
     NARROW.map(|row| row.iter().zip(nits).map(|(m, n)| m * n).sum::<f64>() / white)
+}
+
+/// Plain DXGI swap chains shrink to 8x8 on teardown so overlays release back buffers; Intel XeSS FG proxy swap chains must not.
+fn should_shrink_on_let_go(has_intel_proxy: bool) -> bool {
+    !has_intel_proxy
+}
+
+/// Clears cached overlay-sheet fence numbers belonging to a retired queue.
+fn reset_sheet_fences(sheets: &mut [Sheet]) {
+    sheets.iter_mut().for_each(|s| s.until = 0);
 }
 
 #[cfg(test)]
