@@ -330,8 +330,11 @@ extern "system" fn signals(this: &Queue, fence: &Fence, value: u64) -> i32 {
 }
 
 extern "system" fn clock_rate(this: &Queue, out: *mut u64) -> i32 {
+    let Some(queue) = this.submission.try_queue(this.which) else {
+        return NOT_THERE;
+    };
     // SAFETY: a plain query.
-    match unsafe { this.submission.queue(this.which).GetTimestampFrequency() } {
+    match unsafe { queue.GetTimestampFrequency() } {
         Ok(rate) => {
             // SAFETY: the engine's place for it.
             unsafe { out.write(rate) };

@@ -579,16 +579,9 @@ fn renew_skips_unused_compute_queues_and_purges_completed_before() {
     for which in 1..QUEUES {
         assert!(b.s.queue(which) == initial[which], "unused compute queue {which} must not be renewed");
     }
-    assert_eq!(lock(&b.s.before).len(), 1);
+    assert!(lock(&b.s.before).is_empty(), "drained graphics queue must be dropped immediately");
 
-    // Wait for the old graphics queue's turn fence without calling `let_go()` manually; the next `renew` must purge it first.
-    b.until("first renewed queue finished", || lock(&b.s.before).iter().all(|(_, turn)| unsafe { turn.GetCompletedValue() } >= 1));
-    let second = b.s.queue(0);
-    b.s.renew(true).unwrap();
-    assert!(b.s.queue(0) != second);
-    assert_eq!(lock(&b.s.before).len(), 1, "completed queue from earlier renew must be purged before allocating new ones");
-
-    // Once compute queue 2 runs a batch, `renew(false)` renews only queue 2.
+    // Once compute queue 2 runs a batch, `renew(false)` renews only queue 2 and queues it in `before`.
     b.s.go(2, vec![b.copy(true, 1, 2)]);
     b.s.signal(2, &done, 2);
     b.until("compute batch", || done.now() == 2);
@@ -599,9 +592,64 @@ fn renew_skips_unused_compute_queues_and_purges_completed_before() {
     for which in [1, 3, 4] {
         assert!(b.s.queue(which) == before_compute_renew[which], "unused compute queue {which} must stay untouched");
     }
+    assert_eq!(lock(&b.s.before).len(), 1);
+
+    // Wait for the old compute queue's turn fence without calling `let_go()` manually; the next `renew` must purge it first.
+    b.until("first renewed compute queue finished", || lock(&b.s.before).iter().all(|(_, turn, _)| unsafe { turn.GetCompletedValue() } >= 1));
+    let second_compute = b.s.queue(2);
+    b.s.renew(false).unwrap();
+    assert!(b.s.queue(2) != second_compute);
+    assert_eq!(lock(&b.s.before).len(), 1, "completed queue from earlier renew must be purged before allocating new ones");
     assert_eq!(b.has(3), [9, 9, 9]);
-    b.until("all renewed queues finished", || lock(&b.s.before).iter().all(|(_, turn)| unsafe { turn.GetCompletedValue() } >= 1));
+    b.until("all renewed queues finished", || lock(&b.s.before).iter().all(|(_, turn, _)| unsafe { turn.GetCompletedValue() } >= 1));
     b.s.let_go();
     assert!(lock(&b.s.before).is_empty());
+    b.quiet();
+}
+
+#[test]
+fn renew_with_drops_old_graphics_queue_before_creating_new() {
+    fn com_refcount<T: Interface>(obj: &T) -> u32 {
+        // SAFETY: live COM object; AddRef + Release leaves refcount unchanged and returns the post-Release count.
+        unsafe {
+            let unk: windows::core::IUnknown = obj.cast().unwrap();
+            let _ = (unk.vtable().AddRef)(unk.as_raw());
+            (unk.vtable().Release)(unk.as_raw())
+        }
+    }
+
+    let Some(gpu) = Gpu::get() else { return };
+    // Dedicated graphics queue so only `old_ref` and `Submission` hold references to it.
+    // SAFETY: plain queue creation on test device.
+    let old_ref: ID3D12CommandQueue = unsafe {
+        gpu.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+    }
+    .unwrap();
+    let s = Arc::new(Submission::new(&gpu.device, old_ref.clone(), Mapper::new(&gpu.device).unwrap()).unwrap());
+    let places = own_buffer(&gpu.device, 1024).unwrap();
+    let b = Bench { gpu, s, places };
+    b.put(&[42, 0, 0]);
+    let done: Arc<Word> = Arc::default();
+    b.s.go(0, vec![b.copy(false, 0, 1)]);
+    b.s.signal(0, &done, 1);
+    b.until("first graphics batch", || done.now() == 1);
+
+    let refs_before = com_refcount(&old_ref);
+    let mut refs_during = 0;
+    b.s.renew_with(true, |_, make_queue| {
+        refs_during = com_refcount(&old_ref);
+        make_queue()
+    })
+    .unwrap();
+
+    assert_eq!(refs_during, refs_before - 1, "old graphics queue must be dropped before creating the replacement");
+    assert!(b.s.queue(0) != old_ref);
+    assert!(lock(&b.s.before).is_empty());
+
+    // Work submitted to the replacement queue runs cleanly.
+    b.s.go(0, vec![b.copy(false, 1, 2)]);
+    b.s.signal(0, &done, 2);
+    b.until("second graphics batch", || done.now() == 2);
+    assert_eq!(b.has(3), [42, 42, 42]);
     b.quiet();
 }

@@ -511,9 +511,28 @@ impl State {
             self.let_go();
             self.generated.anew();
         }
-        let done = lists.renew(graphics);
+        if graphics {
+            if let Some(front) = &mut self.front {
+                front.air.settle(&front.queue)?;
+            }
+            // Drop Screen's ref to the old graphics queue so `renew_with` truly frees its scratch pool before creating the new one.
+            self.queue = lists.queue(1);
+        }
+        let done = lists.renew_with(graphics, |device, make_queue| {
+            let _evicted = self.textures.evict_for_renew(768 << 20);
+            let queue = make_queue()?;
+            if let Err(why) = super::renew::warm_scratch(device, &queue) {
+                tracing::info!("PC renderer: scratch warm-up skipped: {why}");
+            }
+            drop(_evicted);
+            Ok(queue)
+        });
         // (Also if it stopped half way: what counts is where the engine's lists go now.)
-        self.queue = lists.queue(0);
+        if let Some(queue) = lists.try_queue(0) {
+            self.queue = queue;
+        } else if graphics {
+            self.lost = true;
+        }
         done
     }
 

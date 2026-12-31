@@ -4,12 +4,20 @@
 //! card Windows moves that out too, and nothing of ours can hold it there: the driver takes no priority for it. The few programs that use it are 40 times
 //! slower then, a frame takes a quarter of a second, and it stays outside until gigabytes are free, which they never are on a small card. A new queue gets
 //! new scratch memory, on the card if there is room for it at that moment.
+use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::core::Interface;
+
 use super::strayed::WORTH_A_WORD;
+use crate::d3d::err;
+
+const WARM: &[u8] = include_bytes!("../../shaders/warm.dxil");
 
 /// So many looks one after the other ([`super::strayed`]'s, every three seconds) before anything is done: much comes back by itself.
 const LOOKS: u32 = 2;
@@ -20,9 +28,9 @@ const SLOWER: f64 = 1.8;
 /// One that takes less is never slow, and one that takes so long is, if nothing is known of those before (milliseconds).
 const QUICK: f64 = 40.0;
 const SLOW: f64 = 80.0;
-/// Free VRAM required before creating new queues so the driver's new scratch memory (~130-380 MiB on wide GPUs) can land on the card
-/// while the old queues wait for `Do::LetGo`.
-const SCRATCH_ROOM: u64 = 384 << 20;
+/// Free VRAM required before creating new queues; dropping the old queue first and transiently evicting cold render targets
+/// frees ~1 GiB during creation so cards with >= 192 MiB free can still land the replacement scratch pool in VRAM.
+const SCRATCH_ROOM: u64 = 192 << 20;
 /// Extra free VRAM over the headroom at the last failed attempt that warrants waking early for a recovery try.
 const RECOVER_GAIN: u64 = 256 << 20;
 /// Maximum number of extra headroom-triggered recovery tries before staying quiet until `outside` clears.
@@ -191,6 +199,69 @@ impl Watch {
     }
 }
 
+/// Runs a tiny 1-group compute dispatch (`warm.dxil`, 2560 B/lane) on `queue` and waits for completion so the driver
+/// allocates `queue`'s shared scratch pool in VRAM right now while cold render targets are evicted.
+pub(super) fn warm_scratch(device: &ID3D12Device, queue: &ID3D12CommandQueue) -> Result<(), String> {
+    let param = D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+        Anonymous: D3D12_ROOT_PARAMETER_0 { Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 } },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let rs_desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: 1,
+        pParameters: &param,
+        NumStaticSamplers: 0,
+        pStaticSamplers: std::ptr::null(),
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+    };
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let buf_desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: 64,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    // SAFETY: plain D3D12 objects created, executed, and synchronized before returning.
+    unsafe {
+        let mut blob = None;
+        D3D12SerializeRootSignature(&rs_desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None).map_err(err("a root signature for scratch warm-up"))?;
+        let blob = blob.ok_or("no root signature for scratch warm-up")?;
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes).map_err(err("a root signature for scratch warm-up"))?;
+        let mut pso_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: ManuallyDrop::new(Some(root.clone())),
+            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: WARM.as_ptr().cast(), BytecodeLength: WARM.len() },
+            ..Default::default()
+        };
+        let pso = device.CreateComputePipelineState(&pso_desc);
+        ManuallyDrop::drop(&mut pso_desc.pRootSignature);
+        let pso: ID3D12PipelineState = pso.map_err(err("a pipeline for scratch warm-up"))?;
+        let mut buf: Option<ID3D12Resource> = None;
+        device
+            .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buf_desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buf)
+            .map_err(err("a buffer for scratch warm-up"))?;
+        let buf = buf.ok_or("no buffer for scratch warm-up")?;
+        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).map_err(err("an allocator for scratch warm-up"))?;
+        let list: ID3D12GraphicsCommandList =
+            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, Some(&pso)).map_err(err("a list for scratch warm-up"))?;
+        list.SetComputeRootSignature(&root);
+        list.SetComputeRootUnorderedAccessView(0, buf.GetGPUVirtualAddress());
+        list.Dispatch(1, 1, 1);
+        list.Close().map_err(err("closing scratch warm-up list"))?;
+        let cmd: ID3D12CommandList = list.cast().map_err(err("casting scratch warm-up list"))?;
+        queue.ExecuteCommandLists(&[Some(cmd)]);
+        let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("a fence for scratch warm-up"))?;
+        queue.Signal(&fence, 1).map_err(err("signalling scratch warm-up"))?;
+        fence.SetEventOnCompletion(1, HANDLE::default()).map_err(err("waiting for scratch warm-up"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,13 +307,13 @@ mod tests {
     fn tight_headroom_below_scratch_size_does_not_burn_retries_and_later_room_wakes_recovery() {
         let mut w = Watch::default();
         w.then(0, ROOM, 25.0);
-        // 300 MiB free (< 384 MiB SCRATCH_ROOM): must wait rather than burning retries into system RAM.
-        let tight = [6730 * MIB, 7030 * MIB];
+        // 150 MiB free (< 192 MiB SCRATCH_ROOM): must wait rather than burning retries into system RAM.
+        let tight = [6880 * MIB, 7030 * MIB];
         for _ in 0..20 {
             assert_eq!(w.then(350 * MIB, tight, 80.0), Do::Nothing);
         }
-        // Once >= 384 MiB is free, renew fires after LOOKS without having burned tries.
-        let enough = [6646 * MIB, 7030 * MIB];
+        // Once >= 192 MiB is free, renew fires after LOOKS without having burned tries.
+        let enough = [6838 * MIB, 7030 * MIB];
         assert_eq!(w.then(350 * MIB, enough, 80.0), Do::Nothing);
         assert_eq!(w.then(350 * MIB, enough, 80.0), Do::Renew);
         // Exhaust regular retries at `enough` headroom.
@@ -257,6 +328,19 @@ mod tests {
         // Bounded: repeated ticks at the same `roomy` headroom do not renew forever.
         let extra = (0..100).filter(|_| w.then(350 * MIB, roomy, 80.0) == Do::Renew).count();
         assert_eq!(extra, 0);
+    }
+
+    #[test]
+    fn warm_scratch_succeeds_on_new_queue() {
+        let Some(gpu) = super::super::testgpu::Gpu::get() else { return };
+        // SAFETY: plain queue creation on test device.
+        let queue: ID3D12CommandQueue = unsafe {
+            gpu.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+        }
+        .expect("direct queue");
+        warm_scratch(&gpu.device, &queue).expect("warm_scratch should succeed");
+        let said = gpu.complaints();
+        assert!(said.is_empty(), "{}", said.join(" | "));
     }
 
     #[test]

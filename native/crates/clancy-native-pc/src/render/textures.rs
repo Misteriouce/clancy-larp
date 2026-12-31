@@ -454,6 +454,52 @@ struct Asleep {
 
 type StandsIn = dyn Fn(usize, Arc<Tex>) + Send + Sync;
 
+/// Temporary eviction guard for cold graphics-only render targets during queue renewal (`super::renew`).
+/// Dropping restores residency while temporarily lowering HIGH targets to NORMAL during `MakeResident`
+/// so WDDM does not immediately evict the freshly warmed NORMAL scratch pool.
+pub(crate) struct RenewEvicted {
+    device: ID3D12Device10,
+    kept: Vec<Arc<Tex>>,
+    pageables: Vec<Option<ID3D12Pageable>>,
+    bytes: u64,
+}
+
+impl RenewEvicted {
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ids(&self) -> Vec<u32> {
+        self.kept.iter().map(|t| t.id).collect()
+    }
+}
+
+impl Drop for RenewEvicted {
+    fn drop(&mut self) {
+        if self.pageables.is_empty() {
+            return;
+        }
+        let before: Vec<D3D12_RESIDENCY_PRIORITY> = self
+            .kept
+            .iter()
+            .map(|t| if t.used.is_least() { D3D12_RESIDENCY_PRIORITY_MINIMUM } else { D3D12_RESIDENCY_PRIORITY_NORMAL })
+            .collect();
+        let after: Vec<D3D12_RESIDENCY_PRIORITY> = self
+            .kept
+            .iter()
+            .map(|t| if t.used.is_least() { D3D12_RESIDENCY_PRIORITY_MINIMUM } else { D3D12_RESIDENCY_PRIORITY_HIGH })
+            .collect();
+        // SAFETY: `self.kept` keeps every `Tex` alive; every entry in `self.pageables` was evicted by `evict_for_renew`.
+        unsafe {
+            let _ = self.device.SetResidencyPriority(self.pageables.len() as u32, self.pageables.as_ptr(), before.as_ptr());
+            let _ = self.device.MakeResident(&self.pageables);
+            let _ = self.device.SetResidencyPriority(self.pageables.len() as u32, self.pageables.as_ptr(), after.as_ptr());
+        }
+    }
+}
+
 /// See the module.
 pub(crate) struct Textures {
     cards: Cards,
@@ -1144,6 +1190,41 @@ impl Textures {
         }
     }
 
+    /// Temporarily evicts the coldest graphics-only (`near`, non-`in_place`) textures up to `target_bytes`
+    /// while the graphics queue is idle and locked for renewal. Residency is restored on drop.
+    pub(crate) fn evict_for_renew(&self, target_bytes: u64) -> RenewEvicted {
+        let mut guard = RenewEvicted { device: self.cards.device.clone(), kept: Vec::new(), pageables: Vec::new(), bytes: 0 };
+        if target_bytes == 0 {
+            return guard;
+        }
+        let mut candidates: Vec<Arc<Tex>> = self
+            .all()
+            .into_iter()
+            .map(|(_, t)| t)
+            .filter(|t| t.near && t.in_place.is_none() && t.bytes > 0)
+            .collect();
+        candidates.sort_by_key(|t| (t.used.last(), t.id));
+        for t in candidates {
+            if guard.bytes >= target_bytes {
+                break;
+            }
+            if let Ok(pageable) = t.resource.cast::<ID3D12Pageable>() {
+                guard.bytes += t.bytes;
+                guard.kept.push(t);
+                guard.pageables.push(Some(pageable));
+            }
+        }
+        if !guard.pageables.is_empty() {
+            // SAFETY: live graphics-only textures; caller drained and locked the graphics queue before calling.
+            if unsafe { self.cards.device.Evict(&guard.pageables) }.is_err() {
+                guard.kept.clear();
+                guard.pageables.clear();
+                guard.bytes = 0;
+            }
+        }
+        guard
+    }
+
     /// Every texture there is, for the debug view.
     pub(crate) fn all(&self) -> Vec<(usize, Arc<Tex>)> {
         self.by_object.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(&o, t)| (o, t.clone())).collect()
@@ -1410,6 +1491,36 @@ mod tests {
         assert!(all.get(0x1000).is_none());
         assert_eq!((all.counts.again.load(Relaxed), all.counts.released.load(Relaxed), all.counts.failed.load(Relaxed)), (1, 1, 0));
         println!("{}", all.line());
+    }
+
+    #[test]
+    fn evict_for_renew_evicts_coldest_near_textures_and_restores_on_drop() {
+        let Some(gpu) = Gpu::get() else { return };
+        let all = Textures::new(&gpu.device).expect("textures").on_one_queue(true);
+        let cold = all.of(0x100, &words(3, 1024, 1024, 1, 1, 28, 1, TARGET)).expect("cold target");
+        let warm = all.of(0x200, &words(3, 1024, 1024, 1, 1, 28, 1, TARGET)).expect("warm target");
+        let hot = all.of(0x300, &words(3, 1024, 1024, 1, 1, 28, 1, TARGET)).expect("hot target");
+        // UAV-only texture is not `near` (`COMMON`, may be used by async compute) and must never be evicted.
+        let compute = all.of(0x400, &words(3, 1024, 1024, 1, 1, 28, 1, UNORDERED)).expect("uav texture");
+        assert!(cold.near && warm.near && hot.near && !compute.near);
+        cold.used.was(10);
+        warm.used.was(20);
+        hot.used.was(30);
+        compute.used.was(1);
+
+        // Target just over one texture's size: must pick `cold` then `warm`, skipping `compute` and stopping before `hot`.
+        let evicted = all.evict_for_renew(cold.bytes + 1);
+        assert_eq!(evicted.ids(), [cold.id, warm.id]);
+        assert_eq!(evicted.bytes(), cold.bytes + warm.bytes);
+        drop(evicted);
+
+        // Zero target is a no-op.
+        let none = all.evict_for_renew(0);
+        assert!(none.ids().is_empty() && none.bytes() == 0);
+        drop(none);
+
+        let said = gpu.complaints();
+        assert!(said.is_empty(), "{}", said.join(" | "));
     }
 
     fn cases_first() -> [u32; 14] {

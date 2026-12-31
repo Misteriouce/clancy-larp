@@ -220,8 +220,8 @@ pub(crate) struct Submission {
     more: (Mutex<bool>, Condvar),
     cards: [Card; QUEUES],
     signals: Signals,
-    /// Queues that others took the place of, each with a fence that says 1 when it is through.
-    before: Mutex<Vec<(ID3D12CommandQueue, ID3D12Fence)>>,
+    /// Queues that others took the place of, each with a fence that says 1 when it is through (and any pending wait event).
+    before: Mutex<Vec<(ID3D12CommandQueue, ID3D12Fence, Option<Event>)>>,
     pub(crate) counts: Counts,
 }
 
@@ -254,24 +254,93 @@ impl Submission {
 
     /// The card's queue for one of the engine's, as it is now.
     pub(crate) fn queue(&self, which: usize) -> ID3D12CommandQueue {
-        lock(&self.cards[which].going).queue.clone().expect("every card has its queue")
+        self.try_queue(which).expect("every card has its queue")
+    }
+
+    /// Same as [`Self::queue`], returning `None` only if the queue was dropped and replacement creation failed.
+    pub(crate) fn try_queue(&self, which: usize) -> Option<ID3D12CommandQueue> {
+        lock(&self.cards[which].going).queue.clone()
     }
 
     /// New queues of the card's take the place of those there are ([`super::renew`]). What they get runs behind all the old ones were given: order stays as
     /// it was. `graphics`: that one too. (By the thread that shows the frames, before it gives the card anything for one.)
     pub(crate) fn renew(&self, graphics: bool) -> Result<(), String> {
+        self.renew_with(graphics, |_, make_queue| make_queue())
+    }
+
+    /// Same as [`Self::renew`], running `around_graphics` while the old graphics queue has been drained and dropped (when draining succeeds)
+    /// so the caller can transiently evict cold VRAM resources and warm the replacement queue's scratch pool before any work is submitted.
+    pub(crate) fn renew_with(
+        &self,
+        graphics: bool,
+        around_graphics: impl FnOnce(&ID3D12Device, &mut dyn FnMut() -> Result<ID3D12CommandQueue, String>) -> Result<ID3D12CommandQueue, String>,
+    ) -> Result<(), String> {
         self.let_go();
+        let mut around = Some(around_graphics);
+        let device: ID3D12Device = self.device.clone().into();
         for (which, card) in self.cards.iter().enumerate() {
             if !should_renew_queue(which, graphics, self.counts.calls[which].load(Relaxed)) {
                 continue;
             }
             let kind = if card.kind == 0 { D3D12_COMMAND_LIST_TYPE_DIRECT } else { D3D12_COMMAND_LIST_TYPE_COMPUTE };
-            // SAFETY: plain creations.
-            let (new, turn) = unsafe {
-                let new: ID3D12CommandQueue =
-                    self.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() }).map_err(err("a queue anew"))?;
-                (new, self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE).map_err(err("a fence between two queues"))?)
+            let make = || -> Result<ID3D12CommandQueue, String> {
+                // SAFETY: plain creation.
+                unsafe { self.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() }) }.map_err(err("a queue anew"))
             };
+            // SAFETY: plain creation.
+            let turn: ID3D12Fence = unsafe { self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(err("a fence between two queues"))?;
+            if which == 0 {
+                let mut g = lock(&card.going);
+                self.flush(which, &mut g);
+                let Some(old) = &g.queue else { continue };
+                // SAFETY: live queue and a fence of ours.
+                unsafe { old.Signal(&turn, 1) }.map_err(err("the old queue's signal"))?;
+                match drain_fence(&turn, 1, THROUGH) {
+                    Ok(()) => {
+                        // Drop `old` before creating `new` so the driver frees its scratch pool first.
+                        drop(g.queue.take());
+                        let mut make_queue = make;
+                        let created = match around.take() {
+                            Some(f) => f(&device, &mut make_queue),
+                            None => make_queue(),
+                        };
+                        match created {
+                            Ok(new) => g.queue = Some(new),
+                            Err(why) => {
+                                if let Ok(backup) = make() {
+                                    g.queue = Some(backup);
+                                }
+                                return Err(why);
+                            }
+                        }
+                    }
+                    Err(pending_event) => {
+                        // Fallback when `old` did not drain in time: keep `old` alive in `before` and order `new` behind it.
+                        // Also keep `pending_event` alive in `before` if replacement creation fails while `turn` still references it.
+                        let old_ref = old.clone();
+                        let next = make().and_then(|new| {
+                            // SAFETY: live queues and a fence of ours.
+                            unsafe { new.Wait(&turn, 1) }.map_err(err("the new queue's wait"))?;
+                            Ok(new)
+                        });
+                        match next {
+                            Ok(new) => {
+                                if let Some(old) = g.queue.replace(new) {
+                                    lock(&self.before).push((old, turn, pending_event));
+                                }
+                            }
+                            Err(why) => {
+                                if pending_event.is_some() {
+                                    lock(&self.before).push((old_ref, turn, pending_event));
+                                }
+                                return Err(why);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            let new = make()?;
             let mut g = lock(&card.going);
             self.flush(which, &mut g);
             let Some(old) = &g.queue else { continue };
@@ -281,7 +350,7 @@ impl Submission {
                 old.Signal(&turn, 1).map_err(err("the old queue's signal"))?;
             }
             if let Some(old) = g.queue.replace(new) {
-                lock(&self.before).push((old, turn));
+                lock(&self.before).push((old, turn, None));
             }
         }
         Ok(())
@@ -290,7 +359,7 @@ impl Submission {
     /// The queues of before go, as far as the card is through with them.
     pub(crate) fn let_go(&self) {
         // SAFETY: a plain query.
-        lock(&self.before).retain(|(_, turn)| unsafe { turn.GetCompletedValue() } == 0);
+        lock(&self.before).retain(|(_, turn, _)| unsafe { turn.GetCompletedValue() } == 0);
     }
 
     /// The engine's queue `which` is given a list with this in it. (It may stay here until [`Self::sent`].)
@@ -652,6 +721,28 @@ impl Lists for Submission {
             std::thread::sleep(Duration::from_micros(200));
         }
     }
+}
+
+/// Waits up to `timeout` for `fence` to reach `value`. On timeout, returns `Err(Some(event))` so the caller
+/// keeps the registered event handle alive until `fence` completes.
+fn drain_fence(fence: &ID3D12Fence, value: u64, timeout: Duration) -> Result<(), Option<Event>> {
+    let completed = || {
+        // SAFETY: plain query on a live fence.
+        let v = unsafe { fence.GetCompletedValue() };
+        v >= value && v != u64::MAX
+    };
+    if completed() {
+        return Ok(());
+    }
+    // SAFETY: plain event creation; closed by `Event::drop`.
+    let event = unsafe { CreateEventW(None, false, false, None) }.map(Event).map_err(|_| None)?;
+    // SAFETY: live fence and event.
+    if unsafe { fence.SetEventOnCompletion(value, event.0) }.is_err() {
+        return Err(None);
+    }
+    // SAFETY: live event handle.
+    let _ = unsafe { WaitForSingleObject(event.0, timeout.as_millis().min(u32::MAX as u128) as u32) };
+    if completed() { Ok(()) } else { Err(Some(event)) }
 }
 
 /// An event, given back in the end.
