@@ -2370,7 +2370,9 @@ impl Worker {
         let chunks = lock(&card.room).too_many(Instant::now());
         card.snapshot_trim();
         // (Outside the locks: it takes a while.)
-        drop((gone, chunks));
+        if !gone.is_empty() || !chunks.is_empty() {
+            super::slow::freed((gone, chunks));
+        }
     }
 
     /// Sleeps until there is something to do.

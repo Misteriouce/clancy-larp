@@ -76,6 +76,18 @@ const fn cable(len: usize, fnv: u64, from: usize, words: &'static [u32]) -> Code
     Code { len, fnv, from, to: from + 4 * words.len(), words, every_host: true }
 }
 
+/// The mesh program of a cable's straight pieces, half a pixel wider on either side, on RX 7000 cards (`super::set_wider_cables`).
+///
+/// The title has the card draw these pieces wherever they touch a pixel (conservative rasterization). The renderer leaves that out on an RX 7000,
+/// whose driver hangs with it, and a cable a pixel wide came out thinner and with gaps. The program reckons half a cable's width in pixels, `r`, and
+/// adds `0.5 * min(r, 1)`. Here it adds `0.5 * min(r + 1, 2)`, which is half a pixel more: for the picture, and for where the cable was in the one before.
+const WIDER_CABLES: &[Code] = &[
+    // `v_max_f32 v22, v31, v31 clamp`
+    cable(2880, 0x1ad5_558d_f03f_1eee, 0x52C, &[0x062C_3EF2, 0x1E2C_2CF4]), // v_add_f32 v22, 1.0, v31; v_min_f32 v22, 2.0, v22
+    // `v_max_f32 v31, v18, v18 clamp`
+    cable(2880, 0x1ad5_558d_f03f_1eee, 0x6F8, &[0x063E_24F2, 0x1E3E_3EF4]), // v_add_f32 v31, 1.0, v18; v_min_f32 v31, 2.0, v31
+];
+
 /// The programs of [`CABLES`] by their containers.
 const CABLE_PROGRAMS: [u64; 2] = [0xd42a_2d8a_9d2c_954a, 0xff25_dd14_b2e3_c94b];
 
@@ -86,13 +98,15 @@ pub fn draws_cables(h: u64) -> bool {
 
 const S_NOP: u32 = 0xBF80_0000;
 
-/// The rules of [`CODE`] (and [`CABLES`]) for a program's GFX10 code as stored, on this host, in the table's
+/// The rules of [`CODE`] (and [`CABLES`], [`WIDER_CABLES`]) for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     let cables = if super::cables() { CABLES } else { &[] };
+    let wider = if super::wider_cables() { WIDER_CABLES } else { &[] };
     CODE.iter()
         .chain(cables)
+        .chain(wider)
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| r.len == len && r.fnv == fnv)
 }
@@ -1573,7 +1587,7 @@ mod tiled_shadow_tests {
 
 #[cfg(test)]
 mod cables_tests {
-    use super::{CABLES, CODE};
+    use super::{CABLES, CODE, WIDER_CABLES};
 
     /// The word the title has there: the same instruction, but for the one register.
     const TITLES: [u32; 2] = [0x7C28_0F04; 2];
@@ -1582,6 +1596,15 @@ mod cables_tests {
         // (the decoder reads up to an s_endpgm)
         let code: Vec<u8> = [word, 0xBF81_0000].iter().flat_map(|w| w.to_le_bytes()).collect();
         crate::gfx10::decode(&code).unwrap()[0].text(true)
+    }
+
+    #[test]
+    fn a_wider_cable_reckons_with_the_title_s_registers() {
+        let said: Vec<_> = WIDER_CABLES.iter().flat_map(|rule| rule.words.iter().map(|&w| text(w))).collect();
+        assert_eq!(said.iter().map(|s| s.trim()).collect::<Vec<_>>(), [
+            "v_add_f32 v22, 1.0, v31", "v_min_f32 v22, 2.0, v22", "v_add_f32 v31, 1.0, v18", "v_min_f32 v31, 2.0, v31",
+        ]);
+        assert!(!CODE.iter().chain(CABLES).any(|r| WIDER_CABLES.iter().any(|w| (r.len, r.fnv) == (w.len, w.fnv))), "another rule's program");
     }
 
     #[test]

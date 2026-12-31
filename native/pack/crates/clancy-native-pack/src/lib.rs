@@ -227,6 +227,7 @@ pub fn set_card(card: Card) {
     emit::set_host_nvidia(card.nvidia);
     emit::set_host_amd(card.amd);
     emit::set_radeon(card.amd.then_some(if card.rdna2 { emit::Radeon::Rdna2 } else { emit::Radeon::Later }));
+    emit::set_wider_cables(card.rdna3);
     // (Intel's Arc A series has none, and refused two programs in five for asking.)
     emit::set_host_sparing_barycentrics(!card.nvidia && !card.amd);
     emit::set_host_max_wave(card.lanes);
@@ -372,9 +373,12 @@ static LOOPS: [u64; 1310] = include!("loops.rs");
 /// The overhead cables in the sun's shadow maps: thicker than the title has them ("the overhead cables' sun shadows" in the converter's `by_hash/code.rs`).
 const CABLE_SHADOWS: [u64; 3] = [0x7eef_b872_d56b_b1d8, 0x86d0_6db8_8ef2_7ba7, 0x926e_9592_2941_5c17];
 
+/// The overhead cables themselves, their straight pieces: wider on RX 7000 cards (`WIDER_CABLES` in the converter's `by_hash.rs`).
+const CABLE: u64 = 0x38ad_582f_523f_d7cf;
+
 /// Whether the converter makes program `hash` otherwise than for the pack of a version before.
 fn anew(hash: u64) -> bool {
-    hash == LIGHTS || hash == PROBES || emit::draws_cables(hash) || CABLE_SHADOWS.contains(&hash) || LOOPS.binary_search(&hash).is_ok() || emit::host_amd() && (HALVES.contains(&hash) || SHORT_PLACES.contains(&hash) || RADEONS.contains(&hash)) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || EXACT.contains(&hash) || hash == GRID || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
+    hash == LIGHTS || hash == PROBES || hash == CABLE || emit::draws_cables(hash) || CABLE_SHADOWS.contains(&hash) || LOOPS.binary_search(&hash).is_ok() || emit::host_amd() && (HALVES.contains(&hash) || SHORT_PLACES.contains(&hash) || RADEONS.contains(&hash)) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || EXACT.contains(&hash) || hash == GRID || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
 }
 
 /// Runs `f` with the rules for program `hash` alone.

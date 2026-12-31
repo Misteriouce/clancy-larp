@@ -1548,6 +1548,9 @@ impl Space {
     fn let_heaps_go(&self, gone: Vec<Heap>) {
         self.counts.heaps.fetch_sub(HEAP * gone.len() as u64, Relaxed);
         self.counts.heaps_gone.fetch_add(gone.len() as u64, Relaxed);
+        if !gone.is_empty() {
+            super::slow::freed(gone);
+        }
     }
 
     /// The granules of a heap are there for whoever needs some.

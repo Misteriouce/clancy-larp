@@ -874,3 +874,23 @@ switches are those of today).
 
 `pack/crates/clancy-native-shader/src/emit/by_hash.rs` (`CABLES`: a power cable keeps all of its pixels) and `by_hash/code.rs` ("the overhead cables' sun shadows"), with their tests:
 - From Mandy by OreoFR (GPL-3.0-or-later; `f6e329b8f`, `4fc9fdc39`); the noise that takes a thin cable's pixels away after WingVIn 0.1.17 (`246e034a`, GPL-3.0-or-later).
+
+
+`crates/clancy-native-pc/src/render/behind.rs` and its row in F10 (frame limit in the background), `src/screenshot.rs` (the names of screenshots) and `src/panels/overlay/look.rs` (`End`: the figures in the middle), with their texts:
+- From TrustNo1/Darner (GPL-3.0-or-later; `c97ee726`, `5942d006`, `e775e489`).
+
+
+`crates/clancy-native-pc/src/engine/photo_mode.rs`, `crates/clancy-native-input/src/mouselook.rs` (`photo_mode`), `panels/mod.rs` (`hidden_for_a_photo`) and `render/canvas.rs` (`beside`): shadows, reflections and panels in the game's photo mode:
+- From Tequila by recompdev, by Jorge (GPL-3.0-or-later; `49cf3d80`, `57185419`, `f88df93c`).
+
+
+`crates/clancy-native-input/src/impulse/guns` and `impulse/mod.rs`, `vibration.rs` (gunfire, aiming and driving on an Xbox pad's triggers), with their rows in F10 and their texts:
+- From TrustNo1/Darner, by ywyw2811 and trustno1-coder (GPL-3.0-or-later; `ef0cf67c`, `fcb7af29`, `ef6aed37`, `a6980324`, `1137e48d`).
+
+
+`crates/clancy-native-pc/src/render/slow.rs` (`freed`: memory of the card's goes back on a thread of its own):
+- From Mandy by OreoFR (GPL-3.0-or-later; `4a09fed13`, `73c903dde`).
+
+
+`crates/clancy-native-loader/src/title_faults.rs` (`gone`, `junction`), `crates/clancy-native-pc/src/engine/wheel_contacts.rs` and `drawn_beside.rs`:
+- From Mandy by OreoFR (GPL-3.0-or-later; `d12057681`, `29c90f52c`, `ac613d16b`), which has them after Tequila by recompdev (GPL-3.0-or-later; `2bbae26c` by Elinchi, `eee046ad` and `173a6399` by napfkuchen1, `340a3b4c` by r3d).

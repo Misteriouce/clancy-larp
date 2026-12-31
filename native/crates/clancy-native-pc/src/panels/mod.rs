@@ -196,12 +196,20 @@ pub(crate) fn asked(what: Asked) {
     }
 }
 
+fn hidden_for_a_photo(photo_mode: bool, menu: bool) -> bool {
+    photo_mode && !menu
+}
+
 /// What lies over a picture of this size.
 pub(crate) fn over(size: [u32; 2]) -> Vec<Arc<Pane>> {
     let picture = u64::from(size[0]) << 32 | u64::from(size[1]);
     if PICTURE.load(Relaxed) != picture {
         PICTURE.store(picture, Relaxed);
         tell(Event::Changed);
+    }
+    // (Nothing of ours lies over a photo; the menu does if the player opens it there.)
+    if hidden_for_a_photo(clancy_native_input::photo_mode(), open()) {
+        return Vec::new();
     }
     if ANY.load(Acquire) { lock(&PANES).clone() } else { Vec::new() }
 }
@@ -679,6 +687,8 @@ impl Panels {
     }
 }
 
+pub(crate) use f1::in_front;
+
 #[derive(Clone, Copy)]
 enum Place {
     Left,
@@ -688,6 +698,11 @@ enum Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_menu_lies_over_a_photo() {
+        assert_eq!([(true, false), (true, true), (false, false)].map(|(photo, menu)| hidden_for_a_photo(photo, menu)), [true, false, false]);
+    }
 
     #[test]
     fn keys_and_pads_ask_the_menu() {
