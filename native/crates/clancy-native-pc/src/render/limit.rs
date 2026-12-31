@@ -63,6 +63,8 @@ const LENT: i64 = 32 << 20;
 /// What counts least on the card ([`super::stale`]) goes before anything of the picture does, so it is as good as free: that much less than [`CLOSE`] has to be.
 /// So much stays free all the same, for what comes between two looks.
 const CLOSEST: u64 = 64 << 20;
+/// Maximum headroom reserved under `room` while Windows already holds demoted memory outside the card ([`super::strayed`]).
+const STRAYED_RESERVE: u64 = 384 << 20;
 static BEHIND: AtomicU64 = AtomicU64::new(0);
 /// Unasked, textures come back as soon as there is room for them and so much more. (A card of 8 GB never has the gigabyte free that those wait for who
 /// asked to have them there. A player's had 276 MiB of them beside it with 500 free, for the rest of the session, 672 later, and drew 11 to 20 fps. They come one heap of 16 MiB after the other, with a look at the room before each: what
@@ -142,11 +144,22 @@ pub(super) fn left([used, room]: [u64; 2]) -> i64 {
 
 /// The same for the files' textures, which go by a nearer line where nobody asked for that ([`OVER`]).
 pub(super) fn left_for_files(memory: [u64; 2]) -> i64 {
-    left_by(memory, BEHIND.load(Relaxed), BESIDE.load(Relaxed), OVER.load(Relaxed))
+    left_by_with(memory, BEHIND.load(Relaxed), super::strayed::bytes(), BESIDE.load(Relaxed), OVER.load(Relaxed))
 }
 
-fn left_by([used, room]: [u64; 2], behind: u64, asked: bool, over: bool) -> i64 {
-    if over && !asked { room.saturating_sub(CLOSE.saturating_sub(behind).max(CLOSEST)) as i64 - used as i64 } else { left([used, room]) }
+fn left_by_with([used, room]: [u64; 2], behind: u64, strayed: u64, asked: bool, over: bool) -> i64 {
+    if over && !asked {
+        let base = CLOSE.saturating_sub(behind).max(CLOSEST);
+        let reserve = if strayed >= super::strayed::WORTH_A_WORD { base.max(strayed.min(STRAYED_RESERVE)) } else { base };
+        room.saturating_sub(reserve) as i64 - used as i64
+    } else {
+        left([used, room])
+    }
+}
+
+#[cfg(test)]
+fn left_by(memory: [u64; 2], behind: u64, asked: bool, over: bool) -> i64 {
+    left_by_with(memory, behind, 0, asked, over)
 }
 
 /// Memory of the PC's own that only the card uses.
@@ -222,5 +235,23 @@ mod tests {
         assert_eq!(left([4 * GIB, 10 * GIB]), 5 * GIB as i64);
         assert_eq!(left([4 * GIB, 4 * GIB]), -(FREE as i64));
         assert_eq!(left([GIB, 0]), -(GIB as i64));
+    }
+
+    #[test]
+    fn strayed_memory_widens_unasked_over_reserve_up_to_cap() {
+        const MIB: u64 = 1 << 20;
+        let memory = [14042 * MIB, 14347 * MIB];
+        // Zero or sub-threshold strayed bytes behave identically to upstream `left_by`.
+        assert_eq!(left_by_with(memory, 0, 0, false, true), left_by(memory, 0, false, true));
+        assert_eq!(left_by_with(memory, 0, super::super::strayed::WORTH_A_WORD - 1, false, true), left_by(memory, 0, false, true));
+        assert_eq!(left_by_with(memory, 0, 0, false, true) / MIB as i64, 241);
+        // Above WORTH_A_WORD, reserve scales with `strayed` up to STRAYED_RESERVE (384 MiB).
+        assert_eq!(left_by_with(memory, 0, 200 * MIB, false, true) / MIB as i64, 105);
+        assert_eq!(left_by_with(memory, 0, 486 * MIB, false, true) / MIB as i64, -79);
+        assert_eq!(left_by_with(memory, 0, 712 * MIB, false, true) / MIB as i64, -79);
+        assert_eq!(left_by_with(memory, 278 * MIB, 486 * MIB, false, true) / MIB as i64, -79);
+        // Asked or not-over paths remain unchanged regardless of strayed bytes.
+        assert_eq!(left_by_with(memory, 0, 486 * MIB, true, true), left(memory));
+        assert_eq!(left_by_with(memory, 0, 486 * MIB, false, false), left(memory));
     }
 }
